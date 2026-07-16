@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Scanner I2C · ESP32</title>
+  <style>
+    :root{color-scheme:dark;--bg:#08100e;--panel:#121c19;--line:#294039;--text:#e8f3ef;--muted:#9cb0aa;--green:#38d996;--amber:#f2bd5b;--red:#ff7777}
+    *{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,var(--bg),#10201b);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+    main{width:min(900px,calc(100% - 24px));margin:28px auto 48px}h1{font-size:clamp(28px,5vw,43px);margin:0}.sub,.muted{color:var(--muted)}
+    .panel{margin-top:16px;padding:18px;background:rgba(18,28,25,.97);border:1px solid var(--line);border-radius:14px;box-shadow:0 16px 36px #0004}
+    .choice{display:flex;align-items:center;gap:9px;margin:14px 0}.choice input{width:18px;height:18px}.pins{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+    label{display:block;color:var(--muted)}input[type=number]{display:block;width:100%;margin-top:5px;padding:10px;border:1px solid #38564e;border-radius:8px;background:#0a1310;color:var(--text);font:inherit}
+    input:disabled{opacity:.45}button{padding:11px 18px;border:1px solid #2e805c;border-radius:9px;background:#17412f;color:#b9ffdb;font:700 15px system-ui;cursor:pointer}button:disabled{cursor:wait;opacity:.55}
+    .status{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.pill{padding:6px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted)}.ok{color:var(--green);border-color:#28754f}.error{min-height:1.5em;color:var(--red)}
+    .table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;min-width:560px}th,td{padding:11px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--muted);font-size:13px}code{color:var(--amber);font-size:14px}.empty{text-align:center;color:var(--muted);padding:30px}
+    @media(max-width:520px){.pins{grid-template-columns:1fr}}
+  </style>
+</head>
+<body><main>
+  <h1>Scanner I²C</h1>
+  <p class="sub">Varredura manual do ESP32 nos endereços <code>0x01–0x7E</code>, com leitura dos registradores <code>0x00</code> e <code>0x01</code>.</p>
+
+  <section class="panel">
+    <label class="choice"><input id="custom" type="checkbox" onchange="togglePins()"> Usar pinos I²C personalizados</label>
+    <div class="pins">
+      <label>SDA (GPIO)<input id="sda" type="number" min="0" max="33" value="21" disabled></label>
+      <label>SCL (GPIO)<input id="scl" type="number" min="0" max="33" value="22" disabled></label>
+    </div>
+    <p id="pinHelp" class="muted">Padrão selecionado: SDA=GPIO21 e SCL=GPIO22.</p>
+    <button id="scanButton" onclick="scan()">Scan</button>
+    <div id="status" class="status"><span class="pill ok">ESP32 online</span><span class="pill">Nenhum scan executado</span></div>
+    <div id="error" class="error"></div>
+  </section>
+
+  <section class="panel">
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Endereço</th><th>Decimal</th><th>Registro 0x00</th><th>Registro 0x01</th><th>Leitura</th></tr></thead>
+        <tbody id="devices"><tr><td colspan="5" class="empty">Pressione Scan para iniciar.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <p class="muted">Cada clique recria o barramento I²C com pull-ups internos. Para MCP23008 no estado inicial, <code>0x00=0xFF</code> e <code>0x01=0x00</code> correspondem a IODIR e IPOL.</p>
+</main>
+<script>
+const $=selector=>document.querySelector(selector);
+function togglePins(){
+  const custom=$('#custom').checked;
+  $('#sda').disabled=!custom;
+  $('#scl').disabled=!custom;
+  $('#pinHelp').textContent=custom?'Digite GPIOs diferentes e com capacidade de saída. GPIO6–11 são bloqueados por pertencerem à flash.':'Padrão selecionado: SDA=GPIO21 e SCL=GPIO22.';
+}
+function hex(value){return '0x'+Number(value).toString(16).padStart(2,'0').toUpperCase()}
+function render(data){
+  const mode=data.customPins?'personalizados':'padrão';
+  const scanStatus=data.scanned?`${data.count} dispositivo(s) encontrado(s)`:'Nenhum scan executado';
+  $('#status').innerHTML=`<span class="pill ok">ESP32 online</span><span class="pill">${scanStatus}</span><span class="pill">SDA GPIO${data.sda} · SCL GPIO${data.scl} · ${mode}</span>`;
+  $('#error').textContent=data.lastError||'';
+  if(!data.scanned){return}
+  $('#devices').innerHTML=data.devices.length?data.devices.map(device=>{
+    const reg00=device.registersRead?hex(device.register00):'—';
+    const reg01=device.registersRead?hex(device.register01):'—';
+    return `<tr><td><code>${hex(device.address)}</code></td><td>${device.address}</td><td><code>${reg00}</code></td><td><code>${reg01}</code></td><td>${device.registersRead?'OK':'Dispositivo não devolveu os 2 bytes'}</td></tr>`;
+  }).join(''):'<tr><td colspan="5" class="empty">Nenhum dispositivo respondeu neste par de pinos.</td></tr>';
+}
+async function request(url,method='GET'){
+  const response=await fetch(url,{method,cache:'no-store'});
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.error||`HTTP ${response.status}`);
+  return data;
+}
+async function scan(){
+  const button=$('#scanButton');
+  const custom=$('#custom').checked;
+  const sda=$('#sda').value.trim();
+  const scl=$('#scl').value.trim();
+  let url=`/api/scan?custom=${custom?1:0}`;
+  if(custom)url+=`&sda=${encodeURIComponent(sda)}&scl=${encodeURIComponent(scl)}`;
+  button.disabled=true;button.textContent='Escaneando…';$('#error').textContent='';
+  try{render(await request(url,'POST'))}catch(error){$('#error').textContent=error.message}
+  finally{button.disabled=false;button.textContent='Scan'}
+}
+request('/api/status').then(render).catch(error=>$('#error').textContent=error.message);
+</script></body></html>

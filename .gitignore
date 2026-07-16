@@ -1,0 +1,6 @@
+/build/
+/managed_components/
+/.component_cache/
+/sdkconfig
+/sdkconfig.old
+/.vscode/settings.json
